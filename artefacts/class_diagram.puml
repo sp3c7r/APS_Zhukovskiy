@@ -1,0 +1,303 @@
+@startuml
+title Диаграмма классов: СМО «Система обработки событий информационной безопасности»\nВариант 2: ИБ ИЗ2 ПЗ1 Д1ОЗ1 Д1ОО3 Д2П2 Д2Б2 ОР2 ОД2
+
+skinparam ClassAttributeIconSize 0
+skinparam shadowing false
+
+' ===== Предметная область =====
+
+enum SourceType {
+  ENDPOINT_AGENT
+  NETWORK_SENSOR
+  AUTH_SERVICE
+}
+
+enum EventCategory {
+  MALWARE_ALERT
+  NETWORK_ANOMALY
+  AUTH_FAILURE
+}
+
+enum RequestStatus {
+  CREATED
+  IN_BUFFER
+  PROCESSING
+  COMPLETED
+  REFUSED
+}
+
+class Request <<Событие ИБ>> {
+  -sourceId: int
+  -seqNumber: int
+  -category: EventCategory
+  -payload: String
+  -timeCreated: double
+  -timeBuffered: double
+  -timeStart: double
+  -timeFinished: double
+  -status: RequestStatus
+  +getId(): String
+  +getSourceId(): int
+  +getTimeCreated(): double
+  +getTimeBuffered(): double
+  +getTimeStart(): double
+  +markBuffered(t: double)
+  +markProcessing(t: double)
+  +markCompleted(t: double)
+  +markRefused(t: double)
+}
+note right of Request
+  getId() = "i.j": i — номер источника,
+  j — порядковый номер события от него.
+  timeBuffered нужен для Д1ОО3 и Д2Б2.
+end note
+
+' ===== Элементы СМО =====
+
+class Source <<Агент / сенсор / сервис>> {
+  -id: int
+  -type: SourceType
+  -a: double
+  -b: double
+  -requestCounter: int
+  -calendar: EventCalendar
+  +getId(): int
+  +createRequest(t: double): Request
+  +scheduleNext(t: double)
+  -nextInterval(): double
+}
+note bottom of Source
+  **ИБ** — бесконечный источник.
+  **ИЗ2** — равномерный закон:
+  nextInterval() = a + (b − a) · U
+end note
+
+class Buffer <<Очередь событий>> {
+  -slots: Request[]
+  -capacity: int
+  -size: int
+  +getCapacity(): int
+  +put(index: int, r: Request)
+  +get(index: int): Request
+  +remove(index: int): Request
+  +isFull(): boolean
+  +isEmpty(): boolean
+  +snapshot(): Request[]
+}
+
+class Device <<Процесс анализа>> {
+  -id: int
+  -lambda: double
+  -currentRequest: Request
+  -busySince: double
+  -busyTimeTotal: double
+  -calendar: EventCalendar
+  +getId(): int
+  +isBusy(): boolean
+  +getCurrentRequest(): Request
+  +startService(r: Request, t: double)
+  +finishService(t: double): Request
+  +getBusyTime(): double
+  -serviceTime(): double
+}
+note bottom of Device
+  **ПЗ1** — экспоненциальный закон:
+  serviceTime() = −ln(U) / lambda
+end note
+
+class PlacementDispatcher <<Приём событий>> {
+  -buffer: Buffer
+  -bufferPointer: int
+  +put(r: Request, t: double): Request
+  +getBufferPointer(): int
+  -findFreeSlotFromPointer(): int
+  -findOldest(): int
+}
+note bottom of PlacementDispatcher
+  **Д1ОЗ1**: свободная ячейка по кольцу от УБ,
+  затем УБ = i + 1 (mod N).
+  **Д1ОО3**: если буфер полон — выбивается событие
+  с min timeBuffered, новое встаёт на его место,
+  УБ = i + 1. put() возвращает выбитое событие или null.
+  О приборах ничего не знает (классическая схема).
+end note
+
+class SelectionDispatcher <<Назначение на анализ>> {
+  -buffer: Buffer
+  -devices: Device[]
+  -devicePointer: int
+  +onBufferChanged(t: double)
+  +onDeviceFreed(t: double)
+  +getDevicePointer(): int
+  -dispatch(t: double)
+  -selectDevice(): Device
+  -selectLatest(): int
+}
+note bottom of SelectionDispatcher
+  **Д2П2**: свободный прибор по кольцу от УП,
+  затем УП = d + 1 (mod M).
+  **Д2Б2** (LIFO): selectLatest() = argmax(timeBuffered).
+  Триггеры: постановка в буфер, освобождение прибора.
+end note
+
+' ===== Событийное ядро =====
+
+enum EventType {
+  REQUEST_GENERATED
+  DEVICE_FINISHED
+}
+
+class Event {
+  -time: double
+  -type: EventType
+  -source: Source
+  -device: Device
+  +getTime(): double
+  +getType(): EventType
+  +getSource(): Source
+  +getDevice(): Device
+}
+
+class EventCalendar {
+  -events: PriorityQueue<Event>
+  +schedule(e: Event)
+  +next(): Event
+  +isEmpty(): boolean
+  +snapshot(): Event[]
+}
+
+class SimulationConfig {
+  +sourcesCount: int
+  +a: double
+  +b: double
+  +lambda: double
+  +devicesCount: int
+  +bufferCapacity: int
+  +maxRequests: int
+}
+
+class Simulation {
+  -config: SimulationConfig
+  -sources: Source[]
+  -devices: Device[]
+  -buffer: Buffer
+  -calendar: EventCalendar
+  -placeDisp: PlacementDispatcher
+  -selectDisp: SelectionDispatcher
+  -statistic: Statistic
+  -currentTime: double
+  -generatedTotal: int
+  +step(): StepRecord
+  +runAuto(): SummaryResult
+  +isFinished(): boolean
+  +getCurrentTime(): double
+  -onRequestGenerated(e: Event)
+  -onDeviceFinished(e: Event)
+}
+
+class Statistic {
+  -generated: int[]
+  -rejected: int[]
+  -processed: int[]
+  -waitSum: double[]
+  -waitSqSum: double[]
+  -serviceSum: double[]
+  -serviceSqSum: double[]
+  -systemSum: double[]
+  -devices: Device[]
+  +recordGenerated(r: Request)
+  +recordRejected(r: Request, t: double)
+  +recordServiceFinish(r: Request, deviceId: int, t: double)
+  +getSummary(tEnd: double): SummaryResult
+}
+
+' ===== Отображение результатов =====
+
+class StepRecord <<ОД2>> {
+  +time: double
+  +event: Event
+  +actions: String[]
+  +calendar: Event[]
+  +buffer: Request[]
+  +bufferPointer: int
+  +devicePointer: int
+  +deviceStates: Request[]
+  +sourceCounters: int[]
+  +totalGenerated: int
+  +totalRejected: int
+  +rejectProbability: double
+}
+note bottom of StepRecord
+  ОД2: формализованная схема + текущее состояние
+  (источники, буфер, приборы, УБ, УП, % отказа)
+  и календарь особых событий в виде таблицы.
+end note
+
+class SummaryResult {
+  +rejectProbability: double[]
+  +avgSystemTime: double[]
+  +avgWait: double[]
+  +avgService: double[]
+  +waitVariance: double[]
+  +serviceVariance: double[]
+  +deviceLoad: double[]
+}
+
+class ExperimentRunner <<ОР2>> {
+  -baseConfig: SimulationConfig
+  +sweep(parameter: String, values: double[]): ChartSeries
+}
+
+class ChartSeries <<ОР2>> {
+  +parameter: String
+  +x: double[]
+  +rejectProbability: double[]
+  +avgSystemTime: double[]
+  +deviceLoad: double[]
+}
+note bottom of ChartSeries
+  ОР2: графики P_отк, T_преб, K_загр
+  от N буфера, M приборов, a, b, lambda.
+end note
+
+' ===== Связи =====
+
+Simulation *-- "1..*" Source
+Simulation *-- "1..*" Device
+Simulation *-- "1" Buffer
+Simulation *-- "1" EventCalendar
+Simulation *-- "1" PlacementDispatcher
+Simulation *-- "1" SelectionDispatcher
+Simulation *-- "1" Statistic
+Simulation --> "1" SimulationConfig
+Simulation ..> StepRecord : creates
+Simulation ..> SummaryResult : returns
+
+ExperimentRunner --> SimulationConfig
+ExperimentRunner ..> Simulation : creates & runAuto()
+ExperimentRunner ..> ChartSeries : builds
+
+EventCalendar o-- "0..*" Event
+Event --> EventType
+Event --> "0..1" Source
+Event --> "0..1" Device
+Source --> EventCalendar : schedule()
+Device --> EventCalendar : schedule()
+
+Source --> SourceType
+Source ..> Request : creates
+Request --> RequestStatus
+Request --> EventCategory
+Buffer o-- "0..N" Request
+Device --> "0..1" Request
+
+PlacementDispatcher --> "1" Buffer
+SelectionDispatcher --> "1" Buffer
+SelectionDispatcher --> "1..*" Device
+Statistic --> "1..*" Device : загрузка
+
+Statistic ..> SummaryResult : creates
+StepRecord --> "0..1" Event
+StepRecord o-- "0..*" Request
+
+@enduml
